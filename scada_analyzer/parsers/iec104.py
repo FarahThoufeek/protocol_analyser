@@ -1,0 +1,228 @@
+"""IEC 60870-5-104 packet parser — extracts structured fields from tshark Packet objects.
+
+Field resolution tries multiple tshark key names so the parser works across
+Wireshark versions that use different dissector naming conventions:
+  iec104.*          — classic dissector (Wireshark ≤ 3.x)
+  iec60870_104.*    — newer naming (Wireshark 4.x)
+  iec60870_asdu.*   — ASDU sub-dissector
+"""
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+from scada_analyzer.capture.tshark_runner import Packet, first_value_opt
+
+# ---------------------------------------------------------------------------
+# Look-up tables
+# ---------------------------------------------------------------------------
+
+# APCI type codes (decimal string as returned by tshark)
+APCI_TYPE_LABELS: dict[str, str] = {
+    "0": "I-frame",
+    "1": "S-frame",
+    "3": "U-frame",
+}
+
+# U-frame subtypes
+UTYPE_LABELS: dict[str, str] = {
+    "1": "STARTDT act",
+    "2": "STARTDT con",
+    "4": "STOPDT act",
+    "8": "STOPDT con",
+    "16": "TESTFR act",
+    "32": "TESTFR con",
+}
+
+# Cause of Transmission numeric → label
+COT_LABELS: dict[str, str] = {
+    "1": "Periodic",
+    "2": "Background",
+    "3": "Spontaneous",
+    "4": "Initialized",
+    "5": "Request",
+    "6": "Activation",
+    "7": "ActCon",
+    "8": "Deactivation",
+    "9": "DeactCon",
+    "10": "ActTerm",
+    "11": "RetRemote",
+    "12": "RetLocal",
+    "13": "FileTransfer",
+    "44": "UnknownType",
+    "45": "UnknownCOT",
+    "46": "UnknownCA",
+    "47": "UnknownIOA",
+}
+
+# ASDU type numeric → mnemonic
+TYPE_ID_LABELS: dict[str, str] = {
+    "1": "M_SP_NA_1",
+    "2": "M_SP_TA_1",
+    "3": "M_DP_NA_1",
+    "4": "M_DP_TA_1",
+    "5": "M_ST_NA_1",
+    "7": "M_BO_NA_1",
+    "9": "M_ME_NA_1",
+    "11": "M_ME_NB_1",
+    "13": "M_ME_NC_1",
+    "15": "M_IT_NA_1",
+    "20": "M_PS_NA_1",
+    "21": "M_ME_ND_1",
+    "30": "M_SP_TB_1",
+    "31": "M_DP_TB_1",
+    "32": "M_ST_TB_1",
+    "34": "M_BO_TB_1",
+    "36": "M_ME_TD_1",
+    "37": "M_ME_TE_1",
+    "38": "M_ME_TF_1",
+    "45": "C_SC_NA_1",
+    "46": "C_DC_NA_1",
+    "47": "C_RC_NA_1",
+    "48": "C_SE_NA_1",
+    "49": "C_SE_NB_1",
+    "50": "C_SE_NC_1",
+    "51": "C_BO_NA_1",
+    "58": "C_SC_TA_1",
+    "59": "C_DC_TA_1",
+    "60": "C_RC_TA_1",
+    "61": "C_SE_TA_1",
+    "62": "C_SE_TB_1",
+    "63": "C_SE_TC_1",
+    "64": "C_BO_TA_1",
+    "100": "C_IC_NA_1",
+    "101": "C_CI_NA_1",
+    "102": "C_RD_NA_1",
+    "103": "C_CS_NA_1",
+    "104": "C_TS_NA_1",
+    "105": "C_RP_NA_1",
+    "110": "P_ME_NA_1",
+    "111": "P_ME_NB_1",
+    "112": "P_ME_NC_1",
+    "113": "P_AC_NA_1",
+}
+
+# Type IDs that represent interrogation commands
+INTERROGATION_TYPE_IDS = {"100", "101"}
+
+# Type IDs that represent command/control actions
+CONTROL_TYPE_IDS = {
+    "45", "46", "47", "48", "49", "50",
+    "51", "58", "59", "60", "61", "62", "63", "64",
+}
+
+# COT values that represent control activity
+CONTROL_COT_VALUES = {"3", "4", "5", "6", "7", "8", "9", "10"}
+
+# ---------------------------------------------------------------------------
+# Multi-key field resolution — ordered lists tried left-to-right
+# ---------------------------------------------------------------------------
+
+_APCI_TYPE_KEYS = ("iec104.apci.type", "iec60870_104.apci.type")
+_UTYPE_KEYS = ("iec104.apci.uType", "iec60870_104.apci.utype")
+_TYPE_ID_KEYS = ("iec104.type_id", "iec60870_asdu.type")
+_COT_KEYS = ("iec104.causeTx", "iec60870_asdu.causetx")
+_ADDR_KEYS = ("iec104.addr", "iec60870_asdu.addr")
+_OA_KEYS = ("iec104.oa",)
+_IOA_KEYS = ("iec104.ioa", "iec60870_asdu.ioa")
+
+
+# ---------------------------------------------------------------------------
+# Dataclass
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class IEC104Packet:
+    """Structured fields extracted from a single IEC 104 packet."""
+
+    packet_number: int
+    timestamp: str           # raw frame.time string
+    timestamp_epoch: float   # seconds since epoch (for timing calculations)
+    src_ip: str
+    dst_ip: str
+    src_port: str
+    dst_port: str
+    info: str                # _ws.col.Info text
+
+    # APCI layer
+    apci_type: Optional[str] = None       # "I-frame" / "S-frame" / "U-frame"
+    u_type_label: Optional[str] = None    # e.g. "STARTDT act"
+
+    # ASDU fields (only present in I-frames)
+    type_id: Optional[str] = None         # numeric string, e.g. "100"
+    type_id_label: Optional[str] = None   # mnemonic, e.g. "C_IC_NA_1"
+    cot: Optional[str] = None             # numeric string
+    cot_label: Optional[str] = None       # human label, e.g. "Activation"
+    common_addr: Optional[str] = None
+    originator_addr: Optional[str] = None
+    ioa: Optional[str] = None
+
+    # Derived flags
+    is_interrogation: bool = False
+    is_control: bool = False
+    is_test_frame: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Parser
+# ---------------------------------------------------------------------------
+
+
+def parse(packets: list[Packet]) -> list[IEC104Packet]:
+    """Return a list of IEC104Packet parsed from raw tshark Packet objects."""
+    return [_parse_one(pkt) for pkt in packets]
+
+
+def _parse_one(pkt: Packet) -> IEC104Packet:
+    layers = pkt.raw
+
+    apci_type_raw = first_value_opt(layers, *_APCI_TYPE_KEYS)
+    apci_label = APCI_TYPE_LABELS.get(apci_type_raw) if apci_type_raw else None
+
+    u_raw = first_value_opt(layers, *_UTYPE_KEYS)
+    u_label = UTYPE_LABELS.get(u_raw) if u_raw else None
+
+    type_id = first_value_opt(layers, *_TYPE_ID_KEYS)
+    type_id_label = TYPE_ID_LABELS.get(type_id) if type_id else None
+
+    cot = first_value_opt(layers, *_COT_KEYS)
+    cot_label = COT_LABELS.get(cot) if cot else None
+
+    common_addr = first_value_opt(layers, *_ADDR_KEYS)
+    oa = first_value_opt(layers, *_OA_KEYS)
+    ioa = first_value_opt(layers, *_IOA_KEYS)
+
+    # Derived flags — prefer explicit fields, fall back to info-text heuristics
+    info_lower = pkt.info.lower()
+
+    is_test_frame = u_label in ("TESTFR act", "TESTFR con") if u_label else False
+
+    if type_id is not None:
+        is_interrogation = type_id in INTERROGATION_TYPE_IDS
+        is_control = type_id in CONTROL_TYPE_IDS or (cot in CONTROL_COT_VALUES if cot else False)
+    else:
+        is_interrogation = "interrogation" in info_lower or "c_ic" in info_lower
+        is_control = "command" in info_lower or "control" in info_lower or "c_sc" in info_lower
+
+    return IEC104Packet(
+        packet_number=pkt.number,
+        timestamp=pkt.timestamp,
+        timestamp_epoch=pkt.timestamp_epoch,
+        src_ip=pkt.src_ip,
+        dst_ip=pkt.dst_ip,
+        src_port=pkt.src_port,
+        dst_port=pkt.dst_port,
+        info=pkt.info,
+        apci_type=apci_label,
+        u_type_label=u_label,
+        type_id=type_id,
+        type_id_label=type_id_label,
+        cot=cot,
+        cot_label=cot_label,
+        common_addr=common_addr,
+        originator_addr=oa,
+        ioa=ioa,
+        is_interrogation=is_interrogation,
+        is_control=is_control,
+        is_test_frame=is_test_frame,
+    )

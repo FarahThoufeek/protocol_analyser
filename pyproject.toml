@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scada-analyzer"
+version = "0.3.0"
+description = "SCADA/ADMS protocol analyzer for IEC 60870-5-104, DNP3, IEC 60870-5-101, and ICCP/TASE.2"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [
+    { name = "scada-analyzer contributors" },
+]
+keywords = ["scada", "iec104", "dnp3", "iec101", "iccp", "pcap", "tshark", "protocol-analyzer"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Telecommunications Industry",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: System :: Networking :: Monitoring",
+    "Topic :: Security",
+]
+
+# No third-party runtime dependencies — stdlib only.
+dependencies = []
+
+[project.scripts]
+scada-analyzer = "scada_analyzer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["scada_analyzer*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
