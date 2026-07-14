@@ -147,7 +147,7 @@ def analyze_deep(
     summary.event_type_counts = dict(Counter(ev.event_type.value for ev in events).most_common())
     summary.timeline = _build_timeline(events)
     summary.associations = _build_association_records(events)
-    summary.warnings = _run_deep_rules(events, summary.associations, association_threshold_ms)
+    summary.warnings = _run_deep_rules(packets, events, summary.associations, association_threshold_ms)
 
     return summary
 
@@ -268,6 +268,7 @@ def _build_association_records(events: list[ICCPEvent]) -> list[ICCPAssociationR
 # ---------------------------------------------------------------------------
 
 def _run_deep_rules(
+    packets: list[ICCPPacket],
     events: list[ICCPEvent],
     associations: list[ICCPAssociationRecord],
     association_threshold_ms: int,
@@ -275,6 +276,7 @@ def _run_deep_rules(
     from scada_analyzer.rules.iccp_rule_set import ICCPRuleContext, deep_engine
 
     ctx = ICCPRuleContext(
+        packets=packets,
         events=events,
         associations=associations,
         delay_threshold_ms=association_threshold_ms,

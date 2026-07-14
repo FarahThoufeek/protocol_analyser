@@ -117,9 +117,9 @@ CONTROL_COT_VALUES = {"3", "4", "5", "6", "7", "8", "9", "10"}
 # Multi-key field resolution — ordered lists tried left-to-right
 # ---------------------------------------------------------------------------
 
-_APCI_TYPE_KEYS = ("iec104.apci.type", "iec60870_104.apci.type")
-_UTYPE_KEYS = ("iec104.apci.uType", "iec60870_104.apci.utype")
-_TYPE_ID_KEYS = ("iec104.type_id", "iec60870_asdu.type")
+_APCI_TYPE_KEYS = ("iec104.apci.type", "iec60870_104.apci.type", "iec60870_104.type")
+_UTYPE_KEYS = ("iec104.apci.uType", "iec60870_104.apci.utype", "iec60870_104.utype")
+_TYPE_ID_KEYS = ("iec104.type_id", "iec60870_asdu.type", "iec60870_asdu.typeid")
 _COT_KEYS = ("iec104.causeTx", "iec60870_asdu.causetx")
 _ADDR_KEYS = ("iec104.addr", "iec60870_asdu.addr")
 _OA_KEYS = ("iec104.oa",)
@@ -173,19 +173,29 @@ def parse(packets: list[Packet]) -> list[IEC104Packet]:
     return [_parse_one(pkt) for pkt in packets]
 
 
+def _normalize_int_string(value: Optional[str]) -> Optional[str]:
+    """Normalize tshark decimal/hex integer strings to plain decimal strings."""
+    if value is None:
+        return None
+    try:
+        return str(int(value, 0))
+    except ValueError:
+        return value
+
+
 def _parse_one(pkt: Packet) -> IEC104Packet:
     layers = pkt.raw
 
-    apci_type_raw = first_value_opt(layers, *_APCI_TYPE_KEYS)
+    apci_type_raw = _normalize_int_string(first_value_opt(layers, *_APCI_TYPE_KEYS))
     apci_label = APCI_TYPE_LABELS.get(apci_type_raw) if apci_type_raw else None
 
-    u_raw = first_value_opt(layers, *_UTYPE_KEYS)
+    u_raw = _normalize_int_string(first_value_opt(layers, *_UTYPE_KEYS))
     u_label = UTYPE_LABELS.get(u_raw) if u_raw else None
 
-    type_id = first_value_opt(layers, *_TYPE_ID_KEYS)
+    type_id = _normalize_int_string(first_value_opt(layers, *_TYPE_ID_KEYS))
     type_id_label = TYPE_ID_LABELS.get(type_id) if type_id else None
 
-    cot = first_value_opt(layers, *_COT_KEYS)
+    cot = _normalize_int_string(first_value_opt(layers, *_COT_KEYS))
     cot_label = COT_LABELS.get(cot) if cot else None
 
     common_addr = first_value_opt(layers, *_ADDR_KEYS)

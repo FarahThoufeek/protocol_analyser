@@ -24,6 +24,14 @@ from scada_analyzer.reports import text_report, json_report, html_report
 SUPPORTED_PROTOCOLS = ("iec104", "dnp3", "iec101", "iccp")
 
 
+def _configure_stdio() -> None:
+    """Prefer UTF-8 report output when the host console allows it."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scada-analyzer",
@@ -801,6 +809,7 @@ def cmd_live(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
 
