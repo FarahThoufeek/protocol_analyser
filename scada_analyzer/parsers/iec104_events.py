@@ -6,7 +6,7 @@ U-frame subtype labels.  Events are the inputs to timeline building and timing a
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
@@ -76,8 +76,41 @@ class IEC104Event:
     cot: Optional[str]
     cot_label: Optional[str]
     common_addr: Optional[str]
-    ioa: Optional[str]
-    info: str
+    type_ids: list[str] = field(default_factory=list)
+    type_id_labels: list[str] = field(default_factory=list)
+    originator_addr: Optional[str] = None
+    negative: Optional[bool] = None
+    test: Optional[bool] = None
+    ioa: Optional[str] = None
+    ioas: list[str] = field(default_factory=list)
+    sq: Optional[str] = None
+    numix: Optional[str] = None
+    info: str = ""
+
+    @property
+    def ioa_count(self) -> int:
+        """Return the number of IOAs decoded for this event."""
+        try:
+            return int(self.numix) if self.numix is not None else len(self.ioas)
+        except ValueError:
+            return len(self.ioas) if self.ioas else (1 if self.ioa else 0)
+
+    @property
+    def first_ioa(self) -> Optional[str]:
+        """Return the first decoded IOA."""
+        return self.ioas[0] if self.ioas else self.ioa
+
+    @property
+    def last_ioa(self) -> Optional[str]:
+        """Return the last decoded IOA."""
+        if len(self.ioas) > 1:
+            return self.ioas[-1]
+        if self.sq == "1" and self.ioa:
+            try:
+                return str(int(self.ioa) + self.ioa_count - 1)
+            except ValueError:
+                return self.ioa
+        return self.ioa
 
     @property
     def flow(self) -> str:
@@ -192,10 +225,18 @@ def _classify(pkt: IEC104Packet) -> IEC104Event:
         dst_port=pkt.dst_port,
         type_id=pkt.type_id,
         type_id_label=pkt.type_id_label,
+        type_ids=pkt.type_ids,
+        type_id_labels=pkt.type_id_labels,
         cot=pkt.cot,
         cot_label=pkt.cot_label,
         common_addr=pkt.common_addr,
+        originator_addr=pkt.originator_addr,
+        negative=pkt.negative,
+        test=pkt.test,
         ioa=pkt.ioa,
+        ioas=pkt.ioas,
+        sq=pkt.sq,
+        numix=pkt.numix,
         info=pkt.info,
     )
 

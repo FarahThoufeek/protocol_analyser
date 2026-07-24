@@ -34,7 +34,7 @@ def _make_iec104_event(**kw) -> IEC104Event:
         src_port="2404", dst_port="2404", info="",
         type_id="100", type_id_label="C_IC_NA_1",
         cot="6", cot_label="Activation",
-        common_addr="1", ioa="0",
+        common_addr="1", originator_addr=None, negative=None, test=None, ioa="0",
         event_type=EventType.GI_ACT,
     )
     defaults.update(kw)
@@ -50,7 +50,7 @@ def _make_dnp3_event(**kw) -> DNP3Event:
         dnp3_src="1", dnp3_dst="3",
         is_unsolicited=False, direction="master→outstation",
         obj_group="1", obj_variation="0",
-        obj_blocks=["G1V0"], obj_index=None, obj_value=None,
+        obj_blocks=["G1V0"], obj_index=None, obj_value=None, obj_time=None,
         iin_set_flags=[], iin_abnormal=False,
         event_type=DNP3EventType.READ,
     )
@@ -169,6 +169,49 @@ class TestIEC104HtmlReport:
         out = html_report.render_iec104_deep(summary, "x.pcap")
         assert "C_IC_NA_1" in out
         assert "192.168.1.1" in out
+
+    def test_packet_details_show_ioa_range_sequence_and_originator(self):
+        summary = _empty_iec104_deep()
+        summary.events = [_make_iec104_event(
+            ioa="100",
+            ioas=["100"],
+            sq="1",
+            numix="3",
+            originator_addr="7",
+        )]
+        out = html_report.render_iec104_deep(summary, "x.pcap")
+        assert "<th>IOA</th>" not in out
+        assert "IOA Count" in out
+        assert "First IOA" in out
+        assert "Last IOA" in out
+        assert "<th>SQ</th>" in out
+        assert "<th>NumIx</th>" in out
+        assert "<th>OA</th>" in out
+        assert "<td>3</td>" in out
+        assert "<td>100</td>" in out
+        assert "<td>102</td>" in out
+        assert "<td>1</td>" in out
+        assert "<td>7</td>" in out
+
+    def test_packet_details_show_negative_and_test_flags(self):
+        summary = _empty_iec104_deep()
+        summary.events = [_make_iec104_event(negative=True, test=False)]
+        out = html_report.render_iec104_deep(summary, "x.pcap")
+        assert "<th>Negative</th>" in out
+        assert "<th>Test</th>" in out
+        assert "<td>True</td>" in out
+        assert "<td>False</td>" in out
+
+    def test_packet_details_show_all_type_ids(self):
+        summary = _empty_iec104_deep()
+        summary.events = [_make_iec104_event(
+            type_id="1",
+            type_id_label="M_SP_NA_1",
+            type_ids=["1", "30", "45"],
+            type_id_labels=["M_SP_NA_1", "M_SP_TB_1", "C_SC_NA_1"],
+        )]
+        out = html_report.render_iec104_deep(summary, "x.pcap")
+        assert "M_SP_NA_1, M_SP_TB_1, C_SC_NA_1" in out
 
     def test_type_id_distribution_bar(self):
         summary = _empty_iec104_deep()
@@ -292,6 +335,47 @@ class TestDNP3HtmlReport:
         out = html_report.render_dnp3_deep(summary, "x.pcap")
         assert "10.0.0.1" in out
         assert "G1V0" in out
+
+    def test_packet_details_show_object_group_variation(self):
+        summary = _empty_dnp3_deep()
+        summary.events = [_make_dnp3_event(
+            obj_group="2",
+            obj_variation="3",
+            obj_groups=["2", "32"],
+            obj_variations=["3", "7"],
+            obj_blocks=["0x0203", "0x2007"],
+        )]
+        out = html_report.render_dnp3_deep(summary, "x.pcap")
+        assert "Object G/V" in out
+        assert "G2/V3, G32/V7" in out
+
+    def test_packet_details_show_timestamp_for_with_time_objects(self):
+        summary = _empty_dnp3_deep()
+        summary.events = [_make_dnp3_event(
+            obj_group="2",
+            obj_variation="2",
+            obj_groups=["2"],
+            obj_variations=["2"],
+            obj_blocks=["0x0202"],
+            obj_times=["Jul 21, 2026 10:15:30.123000000 India Standard Time"],
+        )]
+        out = html_report.render_dnp3_deep(summary, "x.pcap")
+        assert "Object Timestamp" in out
+        assert "Jul 21, 2026 10:15:30" in out
+
+    def test_packet_details_hide_timestamp_for_non_time_objects(self):
+        summary = _empty_dnp3_deep()
+        summary.events = [_make_dnp3_event(
+            obj_group="2",
+            obj_variation="1",
+            obj_groups=["2"],
+            obj_variations=["1"],
+            obj_blocks=["0x0201"],
+            obj_times=["should not be shown"],
+        )]
+        out = html_report.render_dnp3_deep(summary, "x.pcap")
+        assert "Object Timestamp" in out
+        assert "should not be shown" not in out
 
     def test_iin_flag_distribution(self):
         summary = _empty_dnp3_deep()

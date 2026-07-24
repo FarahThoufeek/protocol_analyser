@@ -294,11 +294,13 @@ def render_dnp3_deep(
             if ev.al_func_label:
                 parts.append(f"fc={ev.al_func_label}")
             if ev.obj_blocks:
-                parts.append(f"obj={','.join(ev.obj_blocks[:2])}")
-            if ev.obj_index is not None:
-                parts.append(f"idx={ev.obj_index}")
-            if ev.obj_value is not None:
-                parts.append(f"val={ev.obj_value}")
+                parts.append(f"obj={','.join(ev.obj_blocks)}")
+            indices = ev.obj_indices or ([ev.obj_index] if ev.obj_index is not None else [])
+            values = ev.obj_values or ([ev.obj_value] if ev.obj_value is not None else [])
+            if indices:
+                parts.append(f"idx={','.join(indices[:5])}")
+            if values:
+                parts.append(f"val={','.join(values[:5])}")
             if ev.iin_set_flags:
                 parts.append(f"IIN=[{','.join(ev.iin_set_flags)}]")
             lines.append("  ".join(parts))

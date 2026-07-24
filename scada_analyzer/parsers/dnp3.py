@@ -104,6 +104,13 @@ _OBJ_GROUP_NAMES: dict[str, str] = {
     "111": "Octet String Event",
 }
 
+_OBJ_VARIATION_NAMES: dict[tuple[str, str], str] = {
+    ("60", "1"): "Class 0 Data",
+    ("60", "2"): "Class 1 Data",
+    ("60", "3"): "Class 2 Data",
+    ("60", "4"): "Class 3 Data",
+}
+
 # Groups that represent binary input data
 _BINARY_INPUT_GROUPS = {"1", "2", "3", "4"}
 # Groups that represent analog/counter data
@@ -149,10 +156,48 @@ _DIR_KEYS  = ("dnp3.ctl.dir",)
 _OBJ_KEYS  = ("dnp3.al.obj",)
 _GRP_KEYS  = ("dnp3.al.oblock.g",)
 _VAR_KEYS  = ("dnp3.al.oblock.v",)
-_IDX_KEYS  = ("dnp3.al.index",)
-_ANA_KEYS  = ("dnp3.al.ana", "dnp3.al.anaout", "dnp3.al.val")
+_IDX_KEYS  = (
+    "dnp3.al.point_index",
+    "dnp3.al.index",
+    "dnp3.al.range.abs",
+    "dnp3.al.bi.index",
+    "dnp3.al.bi.static.index",
+    "dnp3.al.bi.event.index",
+    "dnp3.al.dbi.index",
+    "dnp3.al.dbi.static.index",
+    "dnp3.al.dbi.event.index",
+    "dnp3.al.bo.index",
+    "dnp3.al.bo.static.index",
+    "dnp3.al.bo.event.index",
+    "dnp3.al.bo.cmnd.index",
+    "dnp3.al.counter.index",
+    "dnp3.al.counter.static.index",
+    "dnp3.al.counter.event.index",
+    "dnp3.al.ai.index",
+    "dnp3.al.ai.static.index",
+    "dnp3.al.ai.event.index",
+    "dnp3.al.ao.index",
+    "dnp3.al.ao.static.index",
+    "dnp3.al.ao.event.index",
+    "dnp3.al.ao.cmnd.index",
+    "dnp3.al.os.index",
+    "dnp3.al.os.static.index",
+    "dnp3.al.os.event.index",
+)
+_ANA_KEYS  = (
+    "dnp3.al.ana",
+    "dnp3.al.ana.int",
+    "dnp3.al.ana.float",
+    "dnp3.al.ana.double",
+    "dnp3.al.anaout",
+    "dnp3.al.anaout.int",
+    "dnp3.al.anaout.float",
+    "dnp3.al.anaout.double",
+    "dnp3.al.val",
+)
 _CNT_KEYS  = ("dnp3.al.cnt",)
 _BIQ_KEYS  = ("dnp3.al.biq.b", "dnp3.al.boq.b")
+_TIME_KEYS = ("dnp3.al.timestamp", "dnp3.al.reltimestamp")
 
 
 # ---------------------------------------------------------------------------
@@ -181,15 +226,21 @@ class DNP3Packet:
     al_func: Optional[str] = None          # normalised decimal string, e.g. "1"
     al_func_label: Optional[str] = None    # human label, e.g. "Read"
 
-    # Object info (first object block; full list in obj_blocks)
+    # Object info (first object block; full lists below)
     al_obj: Optional[str] = None           # descriptor string, e.g. "Group 2, Var 1"
     obj_group: Optional[str] = None
     obj_variation: Optional[str] = None
     obj_index: Optional[str] = None        # first index value
     obj_value: Optional[str] = None        # first data value (analog/counter/BIQ)
+    obj_time: Optional[str] = None         # first object timestamp/relative timestamp
 
-    # All object blocks in the packet (group:variation strings)
+    # All object blocks in the packet
     obj_blocks: list[str] = field(default_factory=list)
+    obj_groups: list[str] = field(default_factory=list)
+    obj_variations: list[str] = field(default_factory=list)
+    obj_indices: list[str] = field(default_factory=list)
+    obj_values: list[str] = field(default_factory=list)
+    obj_times: list[str] = field(default_factory=list)
 
     # IIN flags — present only in Responses / Unsolicited Responses
     iin_raw: Optional[str] = None          # raw hex or decimal IIN word
@@ -212,6 +263,40 @@ def parse(packets: list[Packet]) -> list[DNP3Packet]:
     return [_parse_one(pkt) for pkt in packets]
 
 
+def _resolve_direction(
+    dir_raw: Optional[str], al_func: Optional[str], info: str
+) -> Optional[str]:
+    """Resolve message direction ("master→outstation" / "outstation→master").
+
+    Primary signal is the DNP3 link-layer control DIR bit (dnp3.ctl.dir):
+      "1" -> primary station (master) sent the frame -> master→outstation
+      "0" -> secondary station (outstation) sent the frame -> outstation→master
+
+    Falls back to the application-layer function code (Responses / Unsolicited
+    Responses only ever come from an outstation) and finally to a keyword
+    check on tshark's summary "info" string when neither field is present.
+    """
+    if dir_raw is not None:
+        dir_raw = dir_raw.strip().lower()
+        if dir_raw in ("1", "true", "0x1"):
+            return "master→outstation"
+        if dir_raw in ("0", "false", "0x0"):
+            return "outstation→master"
+
+    if al_func is not None:
+        if al_func in _FC_RESPONSE:
+            return "outstation→master"
+        return "master→outstation"
+
+    info_lower = info.lower()
+    if "response" in info_lower:
+        return "outstation→master"
+    if "request" in info_lower or "read" in info_lower or "write" in info_lower:
+        return "master→outstation"
+
+    return None
+
+
 def _parse_one(pkt: Packet) -> DNP3Packet:
     layers = pkt.raw
 
@@ -222,12 +307,7 @@ def _parse_one(pkt: Packet) -> DNP3Packet:
 
     # Direction
     dir_raw = first_value_opt(layers, *_DIR_KEYS)
-    if dir_raw == "1":
-        direction = "master→outstation"
-    elif dir_raw == "0":
-        direction = "outstation→master"
-    else:
-        direction = None
+    direction = _resolve_direction(dir_raw, al_func, pkt.info)
 
     # Unsolicited flag — tshark al.uns field OR func code 130
     uns_raw = first_value_opt(layers, *_UNS_KEYS)
@@ -248,23 +328,42 @@ def _parse_one(pkt: Packet) -> DNP3Packet:
     # Object blocks — handle scalar or list values from tshark
     groups = _all_values(layers, *_GRP_KEYS)
     variations = _all_values(layers, *_VAR_KEYS)
+    obj_codes = _all_values(layers, *_OBJ_KEYS)
+    if not groups and not variations and obj_codes:
+        decoded = [_decode_obj_code(code) for code in obj_codes]
+        decoded = [(g, v) for g, v in decoded if g is not None]
+        groups = [g for g, _ in decoded]
+        variations = [v for _, v in decoded if v is not None]
+
     obj_blocks: list[str] = []
     for g, v in zip(groups, variations):
-        gname = _OBJ_GROUP_NAMES.get(g, f"Grp{g}")
-        obj_blocks.append(f"{gname} Var{v}" if v else gname)
-    # If we got groups but not via oblock, try the string descriptor
-    al_obj = first_value_opt(layers, *_OBJ_KEYS)
-    if not obj_blocks and al_obj:
-        obj_blocks = [al_obj]
+        obj_blocks.append(_object_label(g, v))
+    if groups and len(variations) < len(groups):
+        for g in groups[len(variations):]:
+            obj_blocks.append(_object_label(g, None))
 
-    obj_group = groups[0] if groups else None
-    obj_var = variations[0] if variations else None
-    obj_index = first_value_opt(layers, *_IDX_KEYS)
-    obj_value = (
-        first_value_opt(layers, *_ANA_KEYS)
-        or first_value_opt(layers, *_CNT_KEYS)
-        or _biq_value(first_value_opt(layers, *_BIQ_KEYS))
-    )
+    # If we got no decoded object blocks, fall back to the raw object descriptor.
+    al_obj = first_value_opt(layers, *_OBJ_KEYS)
+    if not obj_blocks:
+        obj_blocks = obj_codes or ([al_obj] if al_obj else [])
+
+    obj_groups = groups
+    obj_variations = variations
+    obj_indices = _unique_values(_all_values_each(layers, *_IDX_KEYS))
+    analog_values = _all_values(layers, *_ANA_KEYS)
+    counter_values = _all_values(layers, *_CNT_KEYS)
+    biq_values = [
+        converted for converted in (_biq_value(v) for v in _all_values(layers, *_BIQ_KEYS))
+        if converted is not None
+    ]
+    obj_values = analog_values or counter_values or biq_values
+    obj_times = _unique_values(_all_values_each(layers, *_TIME_KEYS))
+
+    obj_group = obj_groups[0] if obj_groups else None
+    obj_var = obj_variations[0] if obj_variations else None
+    obj_index = obj_indices[0] if obj_indices else None
+    obj_value = obj_values[0] if obj_values else None
+    obj_time = obj_times[0] if obj_times else None
 
     # IIN flags
     iin_raw = first_value_opt(layers, "dnp3.al.iin")
@@ -309,7 +408,13 @@ def _parse_one(pkt: Packet) -> DNP3Packet:
         obj_variation=obj_var,
         obj_index=obj_index,
         obj_value=obj_value,
+        obj_time=obj_time,
         obj_blocks=obj_blocks,
+        obj_groups=obj_groups,
+        obj_variations=obj_variations,
+        obj_indices=obj_indices,
+        obj_values=obj_values,
+        obj_times=obj_times,
         iin_raw=iin_raw,
         iin_set_flags=iin_set,
         iin_abnormal=iin_abnormal,
@@ -357,6 +462,56 @@ def _all_values(layers: dict, *keys: str) -> list[str]:
             return [str(v) for v in val if v is not None]
         return [str(val)]
     return []
+
+
+def _all_values_each(layers: dict, *keys: str) -> list[str]:
+    """Return flattened values for every present key, preserving key order."""
+    values: list[str] = []
+    for key in keys:
+        val = layers.get(key)
+        if val is None:
+            continue
+        if isinstance(val, list):
+            values.extend(str(v) for v in val if v is not None)
+        else:
+            values.append(str(val))
+    return values
+
+
+def _unique_values(values: list[str]) -> list[str]:
+    """Deduplicate values while preserving the original order."""
+    seen: set[str] = set()
+    result: list[str] = []
+    for value in values:
+        if value in seen:
+            continue
+        seen.add(value)
+        result.append(value)
+    return result
+
+
+def _decode_obj_code(raw: str) -> tuple[Optional[str], Optional[str]]:
+    """Decode tshark's packed dnp3.al.obj value into object group/variation."""
+    try:
+        value = int(str(raw), 0)
+    except (ValueError, TypeError):
+        return None, None
+    group = (value >> 8) & 0xFF
+    variation = value & 0xFF
+    return str(group), str(variation)
+
+
+def _object_label(group: str, variation: Optional[str]) -> str:
+    """Return compact DNP3 object group/variation code, e.g. 0x0102."""
+    if variation is not None:
+        try:
+            return f"0x{int(group, 0):02x}{int(variation, 0):02x}"
+        except (ValueError, TypeError):
+            return f"{group}/{variation}"
+    try:
+        return f"0x{int(group, 0):02x}"
+    except (ValueError, TypeError):
+        return str(group)
 
 
 def _biq_value(biq: Optional[str]) -> Optional[str]:

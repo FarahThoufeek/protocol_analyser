@@ -152,7 +152,7 @@ class TestDNP3ParserDeep(unittest.TestCase):
         result = dnp3_parser.parse([pkt])
         self.assertEqual(result[0].obj_group, "2")
         self.assertEqual(result[0].obj_variation, "1")
-        self.assertEqual(result[0].obj_blocks, ["Binary Input Change Var1"])
+        self.assertEqual(result[0].obj_blocks, ["0x0201"])
 
     def test_obj_group_list_values(self):
         """tshark may return multiple object blocks as lists."""
@@ -163,13 +163,54 @@ class TestDNP3ParserDeep(unittest.TestCase):
         })
         result = dnp3_parser.parse([pkt])
         self.assertEqual(len(result[0].obj_blocks), 2)
-        self.assertIn("Binary Input Change Var1", result[0].obj_blocks)
-        self.assertIn("Analog Input Var1", result[0].obj_blocks)
+        self.assertEqual(result[0].obj_groups, ["2", "30"])
+        self.assertEqual(result[0].obj_variations, ["1", "1"])
+        self.assertIn("0x0201", result[0].obj_blocks)
+        self.assertIn("0x1e01", result[0].obj_blocks)
+
+    def test_event_classification_checks_all_object_groups(self):
+        """A later object block should influence event classification too."""
+        pkt = _pkt(1, {
+            "dnp3.al.func": "129",
+            "dnp3.al.oblock.g": ["60", "30"],
+            "dnp3.al.oblock.v": ["2", "1"],
+        })
+        parsed = dnp3_parser.parse([pkt])
+        events = detect_events(parsed)
+        self.assertEqual(events[0].event_type, DNP3EventType.ANALOG_INPUT)
+
+    def test_packed_obj_list_values_are_all_decoded(self):
+        """Wireshark 4.x exposes DNP3 object blocks as repeated dnp3.al.obj values."""
+        pkt = _pkt(1, {
+            "dnp3.al.func": "1",
+            "dnp3.al.obj": ["0x3c02", "0x3c03", "0x3c04", "0x3c01"],
+        })
+        result = dnp3_parser.parse([pkt])
+        self.assertEqual(result[0].obj_groups, ["60", "60", "60", "60"])
+        self.assertEqual(result[0].obj_variations, ["2", "3", "4", "1"])
+        self.assertEqual(result[0].obj_group, "60")
+        self.assertEqual(result[0].obj_variation, "2")
+        self.assertEqual(result[0].obj_blocks, [
+            "0x3c02",
+            "0x3c03",
+            "0x3c04",
+            "0x3c01",
+        ])
 
     def test_obj_index_extracted(self):
         pkt = _pkt(1, {"dnp3.al.index": "174"})
         result = dnp3_parser.parse([pkt])
         self.assertEqual(result[0].obj_index, "174")
+
+    def test_point_indices_extracted_from_wireshark_point_fields(self):
+        pkt = _pkt(1, {
+            "dnp3.al.point_index": ["10", "11"],
+            "dnp3.al.ai.index": ["10", "11"],
+            "dnp3.al.counter.index": "12",
+        })
+        result = dnp3_parser.parse([pkt])
+        self.assertEqual(result[0].obj_index, "10")
+        self.assertEqual(result[0].obj_indices, ["10", "11", "12"])
 
     def test_analog_value_extracted(self):
         pkt = _pkt(1, {"dnp3.al.ana": "3.14"})
@@ -525,8 +566,8 @@ class TestDNP3Summaries(unittest.TestCase):
             _pkt(3, {"dnp3.al.func": "129", "dnp3.al.oblock.g": "30", "dnp3.al.oblock.v": "1"}),
         ]
         s = analyze_deep(dnp3_parser.parse(pkts))
-        self.assertEqual(s.object_summary.get("Binary Input Change Var1"), 2)
-        self.assertEqual(s.object_summary.get("Analog Input Var1"), 1)
+        self.assertEqual(s.object_summary.get("0x0201"), 2)
+        self.assertEqual(s.object_summary.get("0x1e01"), 1)
 
     def test_function_summary_counted(self):
         pkts = [_fc_pkt(i, "1") for i in range(3)] + [_fc_pkt(10, "129")]

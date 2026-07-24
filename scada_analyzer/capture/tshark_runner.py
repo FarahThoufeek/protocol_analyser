@@ -85,6 +85,8 @@ _PROTOCOL_FIELDS_V3: dict[str, list[str]] = {
         "iec104.apci.uType",
         "iec104.type_id",
         "iec104.causeTx",
+        "iec104.causeTx.negative",
+        "iec104.causeTx.test",
         "iec104.addr",
         "iec104.oa",
         "iec104.ioa",
@@ -118,6 +120,8 @@ _PROTOCOL_FIELDS_V4: dict[str, list[str]] = {
         "iec60870_104.apdulen",
         "iec60870_asdu.typeid",
         "iec60870_asdu.causetx",
+        "iec60870_asdu.causetx.negative",
+        "iec60870_asdu.causetx.test",
         "iec60870_asdu.addr",
         "iec60870_asdu.oa",
         "iec60870_asdu.ioa",
@@ -132,6 +136,35 @@ _PROTOCOL_FIELDS_V4: dict[str, list[str]] = {
         "iec60870_asdu.cp24time",
         "iec60870_asdu.cp56time",
         "iec60870_asdu.qoi",
+    ],
+
+    "dnp3": [
+        # Newer Wireshark builds expose typed point index aliases. Older
+        # tshark 2.x rejects these field names, so keep them out of COMMON.
+        "dnp3.al.point_index",
+        "dnp3.al.bi.index",
+        "dnp3.al.bi.static.index",
+        "dnp3.al.bi.event.index",
+        "dnp3.al.dbi.index",
+        "dnp3.al.dbi.static.index",
+        "dnp3.al.dbi.event.index",
+        "dnp3.al.bo.index",
+        "dnp3.al.bo.static.index",
+        "dnp3.al.bo.event.index",
+        "dnp3.al.bo.cmnd.index",
+        "dnp3.al.counter.index",
+        "dnp3.al.counter.static.index",
+        "dnp3.al.counter.event.index",
+        "dnp3.al.ai.index",
+        "dnp3.al.ai.static.index",
+        "dnp3.al.ai.event.index",
+        "dnp3.al.ao.index",
+        "dnp3.al.ao.static.index",
+        "dnp3.al.ao.event.index",
+        "dnp3.al.ao.cmnd.index",
+        "dnp3.al.os.index",
+        "dnp3.al.os.static.index",
+        "dnp3.al.os.event.index",
     ],
 
 }
@@ -152,7 +185,12 @@ _PROTOCOL_FIELDS_COMMON: dict[str, list[str]] = {
         "dnp3.al.uns",
         # Object descriptor
         "dnp3.al.obj",
+        "dnp3.al.oblock.g",
+        "dnp3.al.oblock.v",
         "dnp3.al.index",
+        "dnp3.al.range.abs",
+        "dnp3.al.timestamp",
+        "dnp3.al.reltimestamp",
         # Data values
         "dnp3.al.ana.int",
         "dnp3.al.ana.float",
@@ -363,6 +401,38 @@ def get_tshark_version(tshark_bin: str) -> tuple[int, int, int]:
     return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
+@functools.lru_cache(maxsize=None)
+def _available_tshark_fields(tshark_bin: str) -> Optional[frozenset[str]]:
+    """Return field abbreviations supported by this tshark, or None on failure."""
+    try:
+        result = subprocess.run(
+            [tshark_bin, "-G", "fields"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+    if result.returncode != 0:
+        return None
+
+    fields: set[str] = set()
+    for line in result.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and parts[0] == "F":
+            fields.add(parts[2])
+    return frozenset(fields) if fields else None
+
+
+def _filter_supported_fields(tshark_bin: str, fields: list[str]) -> list[str]:
+    """Drop requested -e fields that this tshark build does not know."""
+    available = _available_tshark_fields(tshark_bin)
+    if available is None:
+        return fields
+    return [field for field in fields if field in available]
+
+
 def _is_legacy(version: tuple[int, int, int]) -> bool:
 
     """True if this is Wireshark <=3.x (legacy iec104/iec101 dissector names)."""
@@ -463,7 +533,10 @@ def run_tshark(
     version = get_tshark_version(tshark_bin)
     legacy = _is_legacy(version)
     base_fields = list(_BASE_FIELDS)
-    all_fields = base_fields + _fields_for(protocol_key, legacy)
+    all_fields = _filter_supported_fields(
+        tshark_bin,
+        base_fields + _fields_for(protocol_key, legacy),
+    )
     display_filter = _display_filter_for(protocol_key, legacy)
     success, stdout, stderr, returncode = _try_tshark_with_fields(
         tshark_bin, pcap_path, display_filter, decode_overrides, all_fields
@@ -476,7 +549,10 @@ def run_tshark(
 
     if not success and "aren't valid" in stderr:
         other_legacy = not legacy
-        retry_fields = base_fields + _fields_for(protocol_key, other_legacy)
+        retry_fields = _filter_supported_fields(
+            tshark_bin,
+            base_fields + _fields_for(protocol_key, other_legacy),
+        )
         retry_filter = _display_filter_for(protocol_key, other_legacy)
         success, stdout, stderr, returncode = _try_tshark_with_fields(
             tshark_bin, pcap_path, retry_filter, decode_overrides, retry_fields
@@ -584,4 +660,3 @@ def _parse_packet(raw: dict) -> Packet:
         info=info,
         raw=layers,
     )
-

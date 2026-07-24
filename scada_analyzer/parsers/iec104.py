@@ -48,10 +48,16 @@ COT_LABELS: dict[str, str] = {
     "11": "RetRemote",
     "12": "RetLocal",
     "13": "FileTransfer",
-    "44": "UnknownType",
-    "45": "UnknownCOT",
-    "46": "UnknownCA",
-    "47": "UnknownIOA",
+    "20": "Interrogation",
+    "21": "CounterInterrogation",
+    "40": "ParameterActivation",
+    "44": "Test",
+    "45": "ResetProcess",
+    "46": "UnknownType",
+    "47": "UnknownCOT",
+    "48": "UnknownCA",
+    "49": "UnknownIOA",
+    "70": "EndOfInitialization",
 }
 
 # ASDU type numeric → mnemonic
@@ -121,9 +127,23 @@ _APCI_TYPE_KEYS = ("iec104.apci.type", "iec60870_104.apci.type", "iec60870_104.t
 _UTYPE_KEYS = ("iec104.apci.uType", "iec60870_104.apci.utype", "iec60870_104.utype")
 _TYPE_ID_KEYS = ("iec104.type_id", "iec60870_asdu.type", "iec60870_asdu.typeid")
 _COT_KEYS = ("iec104.causeTx", "iec60870_asdu.causetx")
+_NEGATIVE_KEYS = (
+    "iec104.causeTx.negative",
+    "iec104.causetx.negative",
+    "iec60870_asdu.causetx.negative",
+    "iec60870_asdu.negative",
+)
+_TEST_KEYS = (
+    "iec104.causeTx.test",
+    "iec104.causetx.test",
+    "iec60870_asdu.causetx.test",
+    "iec60870_asdu.test",
+)
 _ADDR_KEYS = ("iec104.addr", "iec60870_asdu.addr")
-_OA_KEYS = ("iec104.oa",)
+_OA_KEYS = ("iec104.oa", "iec60870_asdu.oa")
 _IOA_KEYS = ("iec104.ioa", "iec60870_asdu.ioa")
+_SQ_KEYS = ("iec104.sq", "iec60870_asdu.sq")
+_NUMIX_KEYS = ("iec104.numix", "iec60870_asdu.numix")
 
 
 # ---------------------------------------------------------------------------
@@ -151,11 +171,18 @@ class IEC104Packet:
     # ASDU fields (only present in I-frames)
     type_id: Optional[str] = None         # numeric string, e.g. "100"
     type_id_label: Optional[str] = None   # mnemonic, e.g. "C_IC_NA_1"
+    type_ids: list[str] = field(default_factory=list)
+    type_id_labels: list[str] = field(default_factory=list)
     cot: Optional[str] = None             # numeric string
     cot_label: Optional[str] = None       # human label, e.g. "Activation"
+    negative: Optional[bool] = None
+    test: Optional[bool] = None
     common_addr: Optional[str] = None
     originator_addr: Optional[str] = None
     ioa: Optional[str] = None
+    ioas: list[str] = field(default_factory=list)
+    sq: Optional[str] = None
+    numix: Optional[str] = None
 
     # Derived flags
     is_interrogation: bool = False
@@ -183,6 +210,31 @@ def _normalize_int_string(value: Optional[str]) -> Optional[str]:
         return value
 
 
+def _all_values(layers: dict, *keys: str) -> list[str]:
+    """Return all values for the first key found, flattening list results."""
+    for key in keys:
+        val = layers.get(key)
+        if val is None:
+            continue
+        if isinstance(val, list):
+            return [str(v) for v in val if str(v)]
+        if str(val):
+            return [str(val)]
+    return []
+
+
+def _normalize_bool(value: Optional[str]) -> Optional[bool]:
+    """Normalize tshark boolean/bit strings to bool."""
+    if value is None:
+        return None
+    normalized = str(value).strip().lower()
+    if normalized in ("1", "true", "yes", "set"):
+        return True
+    if normalized in ("0", "false", "no", "unset"):
+        return False
+    return None
+
+
 def _parse_one(pkt: Packet) -> IEC104Packet:
     layers = pkt.raw
 
@@ -192,15 +244,33 @@ def _parse_one(pkt: Packet) -> IEC104Packet:
     u_raw = _normalize_int_string(first_value_opt(layers, *_UTYPE_KEYS))
     u_label = UTYPE_LABELS.get(u_raw) if u_raw else None
 
-    type_id = _normalize_int_string(first_value_opt(layers, *_TYPE_ID_KEYS))
+    type_ids = [
+        normalized
+        for normalized in (_normalize_int_string(value) for value in _all_values(layers, *_TYPE_ID_KEYS))
+        if normalized is not None
+    ]
+    type_id = type_ids[0] if type_ids else None
     type_id_label = TYPE_ID_LABELS.get(type_id) if type_id else None
+    type_id_labels = [TYPE_ID_LABELS.get(value, value) for value in type_ids]
 
     cot = _normalize_int_string(first_value_opt(layers, *_COT_KEYS))
     cot_label = COT_LABELS.get(cot) if cot else None
+    negative = _normalize_bool(first_value_opt(layers, *_NEGATIVE_KEYS))
+    test = _normalize_bool(first_value_opt(layers, *_TEST_KEYS))
+    if cot is not None:
+        negative = False if negative is None else negative
+        test = False if test is None else test
 
     common_addr = first_value_opt(layers, *_ADDR_KEYS)
     oa = first_value_opt(layers, *_OA_KEYS)
-    ioa = first_value_opt(layers, *_IOA_KEYS)
+    ioas = [
+        normalized
+        for normalized in (_normalize_int_string(value) for value in _all_values(layers, *_IOA_KEYS))
+        if normalized is not None
+    ]
+    ioa = ioas[0] if ioas else None
+    sq = _normalize_int_string(first_value_opt(layers, *_SQ_KEYS))
+    numix = _normalize_int_string(first_value_opt(layers, *_NUMIX_KEYS))
 
     # Derived flags — prefer explicit fields, fall back to info-text heuristics
     info_lower = pkt.info.lower()
@@ -227,11 +297,18 @@ def _parse_one(pkt: Packet) -> IEC104Packet:
         u_type_label=u_label,
         type_id=type_id,
         type_id_label=type_id_label,
+        type_ids=type_ids,
+        type_id_labels=type_id_labels,
         cot=cot,
         cot_label=cot_label,
+        negative=negative,
+        test=test,
         common_addr=common_addr,
         originator_addr=oa,
         ioa=ioa,
+        ioas=ioas,
+        sq=sq,
+        numix=numix,
         is_interrogation=is_interrogation,
         is_control=is_control,
         is_test_frame=is_test_frame,

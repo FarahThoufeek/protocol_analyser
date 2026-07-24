@@ -384,7 +384,7 @@ def _make_dnp3_event(**kwargs) -> DNP3Event:
         is_unsolicited=False, direction=None,
         obj_group=None, obj_variation=None,
         obj_blocks=[], iin_set_flags=[], iin_abnormal=False,
-        obj_index=None, obj_value=None, event_type=DNP3EventType.RESPONSE,
+        obj_index=None, obj_value=None, obj_time=None, event_type=DNP3EventType.RESPONSE,
     )
     defaults.update(kwargs)
     return DNP3Event(**defaults)

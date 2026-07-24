@@ -8,7 +8,7 @@ and timing analysis engine in rules/dnp3_deep.py.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
@@ -110,12 +110,18 @@ class DNP3Event:
     obj_variation: Optional[str]
     obj_index: Optional[str]
     obj_value: Optional[str]
+    obj_time: Optional[str]
     obj_blocks: list[str]
     iin_set_flags: list[str]
     iin_abnormal: bool
     is_unsolicited: bool
     direction: Optional[str]
     info: str
+    obj_groups: list[str] = field(default_factory=list)
+    obj_variations: list[str] = field(default_factory=list)
+    obj_indices: list[str] = field(default_factory=list)
+    obj_values: list[str] = field(default_factory=list)
+    obj_times: list[str] = field(default_factory=list)
 
     @property
     def flow(self) -> str:
@@ -167,7 +173,13 @@ def _classify(pkt: DNP3Packet) -> DNP3Event:
         obj_variation=pkt.obj_variation,
         obj_index=pkt.obj_index,
         obj_value=pkt.obj_value,
+        obj_time=pkt.obj_time,
         obj_blocks=pkt.obj_blocks,
+        obj_groups=pkt.obj_groups,
+        obj_variations=pkt.obj_variations,
+        obj_indices=pkt.obj_indices,
+        obj_values=pkt.obj_values,
+        obj_times=pkt.obj_times,
         iin_set_flags=pkt.iin_set_flags,
         iin_abnormal=pkt.iin_abnormal,
         is_unsolicited=pkt.is_unsolicited,
@@ -183,11 +195,12 @@ def _determine_type(pkt: DNP3Packet) -> DNP3EventType:
         if base is not None:
             # Specialise responses by object group if present
             if base in (DNP3EventType.RESPONSE, DNP3EventType.UNSOLICITED_RESPONSE):
-                if pkt.obj_group in _BINARY_INPUT_GROUPS:
+                groups = set(pkt.obj_groups or ([pkt.obj_group] if pkt.obj_group else []))
+                if groups & _BINARY_INPUT_GROUPS:
                     return DNP3EventType.BINARY_INPUT_CHANGE
-                if pkt.obj_group in _ANALOG_GROUPS:
+                if groups & _ANALOG_GROUPS:
                     return DNP3EventType.ANALOG_INPUT
-                if pkt.obj_group in _COUNTER_GROUPS:
+                if groups & _COUNTER_GROUPS:
                     return DNP3EventType.COUNTER
                 # Abnormal IIN takes precedence for display
                 if pkt.iin_abnormal:

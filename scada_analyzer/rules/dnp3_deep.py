@@ -106,11 +106,13 @@ def _build_timeline(events: list[DNP3Event]) -> list[DNP3TimelineEntry]:
     for ev in events:
         detail_parts = []
         if ev.obj_blocks:
-            detail_parts.append(", ".join(ev.obj_blocks[:3]))  # cap at 3 for readability
-        if ev.obj_index is not None:
-            detail_parts.append(f"index={ev.obj_index}")
-        if ev.obj_value is not None:
-            detail_parts.append(f"value={ev.obj_value}")
+            detail_parts.append(", ".join(ev.obj_blocks))
+        indices = ev.obj_indices or ([ev.obj_index] if ev.obj_index is not None else [])
+        values = ev.obj_values or ([ev.obj_value] if ev.obj_value is not None else [])
+        if indices:
+            detail_parts.append(f"index={','.join(indices[:5])}")
+        if values:
+            detail_parts.append(f"value={','.join(values[:5])}")
         if ev.iin_set_flags:
             detail_parts.append("IIN:[" + ", ".join(ev.iin_set_flags) + "]")
 

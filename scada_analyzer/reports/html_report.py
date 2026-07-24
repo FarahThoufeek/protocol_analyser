@@ -691,10 +691,18 @@ def _iec104_details_section(events: list) -> str:
 
     rows = []
     for ev in events:
-        type_id_str = _e(ev.type_id_label or ev.type_id or "")
+        type_id_values = getattr(ev, "type_id_labels", None) or getattr(ev, "type_ids", None) or []
+        type_id_str = _e(", ".join(str(value) for value in type_id_values) if type_id_values else (ev.type_id_label or ev.type_id or ""))
         cot_str     = _e(ev.cot_label or ev.cot or "")
         ca_str      = _e(str(ev.common_addr) if ev.common_addr else "")
-        ioa_str     = _e(str(ev.ioa) if ev.ioa else "")
+        ioa_count   = getattr(ev, "ioa_count", 1 if getattr(ev, "ioa", None) else 0)
+        first_ioa   = getattr(ev, "first_ioa", None) or getattr(ev, "ioa", None)
+        last_ioa    = getattr(ev, "last_ioa", None) or getattr(ev, "ioa", None)
+        sq_str      = _e(str(getattr(ev, "sq", "") or ""))
+        numix_str   = _e(str(getattr(ev, "numix", "") or ""))
+        oa_str      = _e(str(getattr(ev, "originator_addr", "") or ""))
+        negative_str = _e(_bool_cell(getattr(ev, "negative", None)))
+        test_str     = _e(_bool_cell(getattr(ev, "test", None)))
         rows.append(
             f"<tr>"
             f"<td>#{ev.packet_number}</td>"
@@ -705,7 +713,14 @@ def _iec104_details_section(events: list) -> str:
             f"<td>{type_id_str}</td>"
             f"<td>{cot_str}</td>"
             f"<td>{ca_str}</td>"
-            f"<td>{ioa_str}</td>"
+            f"<td>{ioa_count}</td>"
+            f"<td>{_e(str(first_ioa) if first_ioa else '')}</td>"
+            f"<td>{_e(str(last_ioa) if last_ioa else '')}</td>"
+            f"<td>{sq_str}</td>"
+            f"<td>{numix_str}</td>"
+            f"<td>{oa_str}</td>"
+            f"<td>{negative_str}</td>"
+            f"<td>{test_str}</td>"
             f"</tr>"
         )
 
@@ -713,13 +728,23 @@ def _iec104_details_section(events: list) -> str:
         '<div class="tbl-wrap"><table>'
         "<thead><tr>"
         "<th>Pkt</th><th>Time</th><th>Src</th><th>Dst</th>"
-        "<th>Event</th><th>TypeID</th><th>COT</th><th>CA</th><th>IOA</th>"
+        "<th>Event</th><th>TypeID</th><th>COT</th><th>CA</th>"
+        "<th>IOA Count</th><th>First IOA</th><th>Last IOA</th>"
+        "<th>SQ</th><th>NumIx</th><th>OA</th><th>Negative</th><th>Test</th>"
         "</tr></thead>"
         f"<tbody>{''.join(rows)}</tbody>"
         "</table></div>"
     )
 
     return f'<div class="section-title">Packet / Event Details</div><div class="card">{table}</div>'
+
+
+def _bool_cell(value) -> str:
+    if value is True:
+        return "True"
+    if value is False:
+        return "False"
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -812,10 +837,15 @@ def _dnp3_details_section(events: list) -> str:
 
     rows = []
     for ev in events:
-        obj_html = _e(", ".join(ev.obj_blocks[:2])) if ev.obj_blocks else ""
+        obj_html = _e(", ".join(ev.obj_blocks)) if ev.obj_blocks else ""
+        group_variations = _dnp3_group_variation_labels(ev)
+        gv_html = _e(", ".join(group_variations)) if group_variations else ""
+        timestamp_html = _dnp3_object_timestamp_html(ev)
         iin_html = _e(", ".join(ev.iin_set_flags))  if ev.iin_set_flags else ""
-        idx_html = _e(str(ev.obj_index)) if ev.obj_index is not None else ""
-        val_html = _e(str(ev.obj_value)) if ev.obj_value is not None else ""
+        indices = ev.obj_indices or ([ev.obj_index] if ev.obj_index is not None else [])
+        values = ev.obj_values or ([ev.obj_value] if ev.obj_value is not None else [])
+        idx_html = _e(", ".join(indices[:5])) if indices else ""
+        val_html = _e(", ".join(values[:5])) if values else ""
         dir_html = _e(ev.direction or "")
 
         rows.append(
@@ -829,8 +859,10 @@ def _dnp3_details_section(events: list) -> str:
             f"<td>{_e(ev.event_type.value)}</td>"
             f"<td>{_e(ev.al_func_label or ev.al_func or '')}</td>"
             f"<td>{obj_html}</td>"
+            f"<td>{gv_html}</td>"
             f"<td>{idx_html}</td>"
             f"<td>{val_html}</td>"
+            f"<td>{timestamp_html}</td>"
             f"<td>{iin_html}</td>"
             f"<td>{dir_html}</td>"
             f"</tr>"
@@ -842,13 +874,81 @@ def _dnp3_details_section(events: list) -> str:
         "<th>Pkt</th><th>Time</th><th>Src IP</th><th>Dst IP</th>"
         "<th>DNP3 Src</th><th>DNP3 Dst</th>"
         "<th>Event</th><th>Func</th><th>Objects</th>"
-        "<th>Index</th><th>Value</th><th>IIN Flags</th><th>Direction</th>"
+        "<th>Object G/V</th><th>Index</th><th>Value</th><th>Object Timestamp</th>"
+        "<th>IIN Flags</th><th>Direction</th>"
         "</tr></thead>"
         f"<tbody>{''.join(rows)}</tbody>"
         "</table></div>"
     )
 
     return f'<div class="section-title">Packet / Event Details</div><div class="card">{table}</div>'
+
+
+def _dnp3_group_variation_labels(ev) -> list[str]:
+    groups = list(getattr(ev, "obj_groups", None) or [])
+    variations = list(getattr(ev, "obj_variations", None) or [])
+
+    if not groups and getattr(ev, "obj_group", None) is not None:
+        groups = [ev.obj_group]
+    if not variations and getattr(ev, "obj_variation", None) is not None:
+        variations = [ev.obj_variation]
+
+    labels: list[str] = []
+    for idx, group in enumerate(groups):
+        variation = variations[idx] if idx < len(variations) else None
+        labels.append(f"G{group}" if variation is None else f"G{group}/V{variation}")
+    return labels
+
+
+_DNP3_WITH_TIME_OBJECTS: set[tuple[str, str]] = {
+    ("2", "2"),
+    ("2", "3"),
+    ("4", "2"),
+    ("4", "3"),
+    ("21", "5"),
+    ("21", "6"),
+    ("21", "7"),
+    ("21", "8"),
+    ("22", "5"),
+    ("22", "6"),
+    ("22", "7"),
+    ("22", "8"),
+    ("23", "5"),
+    ("23", "6"),
+    ("23", "7"),
+    ("23", "8"),
+    ("32", "3"),
+    ("32", "4"),
+    ("32", "7"),
+    ("32", "8"),
+}
+
+
+def _dnp3_object_timestamp_html(ev) -> str:
+    pairs = _dnp3_group_variation_pairs(ev)
+    if not any(pair in _DNP3_WITH_TIME_OBJECTS for pair in pairs):
+        return ""
+
+    times = list(getattr(ev, "obj_times", None) or [])
+    if not times and getattr(ev, "obj_time", None) is not None:
+        times = [ev.obj_time]
+    return _e(", ".join(times[:5])) if times else ""
+
+
+def _dnp3_group_variation_pairs(ev) -> list[tuple[str, str]]:
+    groups = list(getattr(ev, "obj_groups", None) or [])
+    variations = list(getattr(ev, "obj_variations", None) or [])
+
+    if not groups and getattr(ev, "obj_group", None) is not None:
+        groups = [ev.obj_group]
+    if not variations and getattr(ev, "obj_variation", None) is not None:
+        variations = [ev.obj_variation]
+
+    return [
+        (str(group), str(variations[idx]))
+        for idx, group in enumerate(groups)
+        if idx < len(variations)
+    ]
 
 
 # ---------------------------------------------------------------------------

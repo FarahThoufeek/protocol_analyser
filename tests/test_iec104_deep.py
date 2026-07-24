@@ -89,6 +89,21 @@ class TestIEC104ParserDeep(unittest.TestCase):
         result = iec104_parser.parse([pkt])
         self.assertEqual(result[0].cot_label, "ActCon")
 
+    def test_extended_cot_labels_resolved(self):
+        expected = {
+            "20": "Interrogation",
+            "21": "CounterInterrogation",
+            "40": "ParameterActivation",
+            "44": "Test",
+            "45": "ResetProcess",
+            "70": "EndOfInitialization",
+        }
+        for cot, label in expected.items():
+            with self.subTest(cot=cot):
+                pkt = _i_frame(1, type_id="100", cot=cot)
+                result = iec104_parser.parse([pkt])
+                self.assertEqual(result[0].cot_label, label)
+
     def test_fallback_to_iec60870_asdu_fields(self):
         """Parser must resolve iec60870_asdu.* field names (Wireshark 4.x variant)."""
         layers = {
@@ -105,6 +120,61 @@ class TestIEC104ParserDeep(unittest.TestCase):
         self.assertEqual(result[0].cot, "6")
         self.assertEqual(result[0].common_addr, "2")
         self.assertEqual(result[0].ioa, "512")
+
+    def test_asdu_sequence_fields_and_ioa_range(self):
+        layers = {
+            "iec60870_104.apci.type": "0",
+            "iec60870_asdu.typeid": "1",
+            "iec60870_asdu.causetx": "3",
+            "iec60870_asdu.addr": "2",
+            "iec60870_asdu.oa": "7",
+            "iec60870_asdu.ioa": ["100", "101", "102"],
+            "iec60870_asdu.sq": "1",
+            "iec60870_asdu.numix": "3",
+        }
+        pkt = _pkt(7, layers)
+        result = iec104_parser.parse([pkt])
+        self.assertEqual(result[0].originator_addr, "7")
+        self.assertEqual(result[0].ioas, ["100", "101", "102"])
+        self.assertEqual(result[0].ioa, "100")
+        self.assertEqual(result[0].sq, "1")
+        self.assertEqual(result[0].numix, "3")
+
+    def test_multiple_type_ids_are_preserved(self):
+        layers = {
+            "iec60870_104.apci.type": "0",
+            "iec60870_asdu.typeid": ["1", "30", "45"],
+            "iec60870_asdu.causetx": "3",
+        }
+        pkt = _pkt(8, layers)
+        result = iec104_parser.parse([pkt])
+        self.assertEqual(result[0].type_id, "1")
+        self.assertEqual(result[0].type_ids, ["1", "30", "45"])
+        self.assertEqual(result[0].type_id_labels, ["M_SP_NA_1", "M_SP_TB_1", "C_SC_NA_1"])
+
+    def test_cause_negative_and_test_flags(self):
+        layers = {
+            "iec60870_104.apci.type": "0",
+            "iec60870_asdu.typeid": "45",
+            "iec60870_asdu.causetx": "6",
+            "iec60870_asdu.causetx.negative": "1",
+            "iec60870_asdu.causetx.test": "0",
+        }
+        pkt = _pkt(9, layers)
+        result = iec104_parser.parse([pkt])
+        self.assertIs(result[0].negative, True)
+        self.assertIs(result[0].test, False)
+
+    def test_cause_flags_default_false_when_cot_present(self):
+        layers = {
+            "iec60870_104.apci.type": "0",
+            "iec60870_asdu.typeid": "45",
+            "iec60870_asdu.causetx": "6",
+        }
+        pkt = _pkt(10, layers)
+        result = iec104_parser.parse([pkt])
+        self.assertIs(result[0].negative, False)
+        self.assertIs(result[0].test, False)
 
     def test_fallback_to_iec60870_104_apci_fields(self):
         """Parser must resolve iec60870_104.* APCI field names."""
